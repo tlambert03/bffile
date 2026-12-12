@@ -346,6 +346,7 @@ def test_split_region() -> None:
 
 
 def test_auto_chunks_are_not_split(data_dir: Path) -> None:
+    pytest.importorskip("dask")
     # each tile_size="auto" chunk is one region: one read per chunk
     with BioFile(data_dir / "CMU-1.svs", max_readers=8) as bf:
         darr = bf.to_dask(resolution=2, tile_size="auto")
@@ -401,7 +402,7 @@ def test_extra_readers_do_not_repeat_warnings(data_dir: Path) -> None:
     try:
         for n in (1, 4):
             records.clear()
-            with BioFile(data_dir / "XYZCS.lif", max_readers=n) as bf:
+            with BioFile(data_dir / "XYS.lif", max_readers=n) as bf:
                 np.asarray(bf.as_array())
             counts.append(sum(r.levelno >= logging.WARNING for r in records))
     finally:
