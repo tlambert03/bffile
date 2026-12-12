@@ -7,7 +7,7 @@ import warnings
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager, suppress
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -17,6 +17,13 @@ if TYPE_CHECKING:
 
 # Helper threads for splitting one read across readers (see `run_parallel`).
 _EXECUTOR = ThreadPoolExecutor(thread_name_prefix="bffile-read")
+
+
+class _Held(threading.local):
+    """Readers leased by the current thread, innermost last."""
+
+    def __init__(self) -> None:
+        self.readers: list[IFormatReader] = []
 
 
 def core_signature(reader: IFormatReader) -> list[tuple]:
@@ -73,8 +80,7 @@ class ReaderPool:
         self._out = 0
         self._closing = False
         self._grow = max_readers > 1
-        self._warned = False
-        self._local = threading.local()
+        self._held = _Held()
         self.is_open = True
         self.destroyed = False
 
@@ -90,7 +96,7 @@ class ReaderPool:
             self.release(reader)
 
     def acquire(self, main_only: bool = False) -> IFormatReader:
-        held = self._held()
+        held = self._held.readers
         # Re-entrancy: a nested lease in the same thread reuses the held reader,
         # rather than waiting forever on itself.
         if main_only and any(r is self.main for r in held):
@@ -101,8 +107,8 @@ class ReaderPool:
             return held[-1]
 
         while True:
-            reader, create = self._take(main_only)
-            if create:
+            reader = self._take(main_only)
+            if reader is None:
                 reader = self._create()
             elif any(r is reader for r in self._suspended):
                 reader = self._reopen_extra(reader)
@@ -111,7 +117,7 @@ class ReaderPool:
                 return reader
 
     def release(self, reader: IFormatReader) -> None:
-        held = self._held()
+        held = self._held.readers
         held.pop()
         if any(r is reader for r in held):
             return  # still held by an outer (re-entrant) lease
@@ -159,7 +165,7 @@ class ReaderPool:
 
     @contextmanager
     def _drained(self) -> Iterator[None]:
-        if self._held():
+        if self._held.readers:
             raise RuntimeError("Cannot close a BioFile while reading from it.")
         with self._cond:
             while self._closing:
@@ -175,51 +181,40 @@ class ReaderPool:
 
     # ---------------------------------------------------------------- internal
 
-    def _held(self) -> list[IFormatReader]:
-        try:
-            return self._local.held
-        except AttributeError:
-            self._local.held = held = []
-            return held
-
-    def _take(self, main_only: bool) -> tuple[Any, bool]:
-        """Pop an idle reader, or reserve a slot to create one (`(None, True)`)."""
+    def _take(self, main_only: bool) -> IFormatReader | None:
+        """Pop an idle reader, or return None after reserving a slot to create one."""
         with self._cond:
             while True:
                 if self._closing:
-                    pass
+                    pass  # wait for the close or reopen to finish
                 elif self.destroyed:
                     raise RuntimeError("File not open - call open() first")
                 elif main_only or not self.is_open:
                     if self._idle and self._idle[0] is self.main:
                         self._out += 1
-                        return self._idle.popleft(), False
+                        return self._idle.popleft()
                 elif self._idle:
                     # Pop from the right, so extra readers are used before main.
                     self._out += 1
-                    return self._idle.pop(), False
+                    return self._idle.pop()
                 elif self._grow and len(self.all) + self._creating < self.max_readers:
                     self._creating += 1
-                    return None, True
+                    return None
                 self._cond.wait()
 
     def _create(self) -> IFormatReader | None:
+        reader = None
         try:
             reader = self._factory()
-            try:
-                same = core_signature(reader) == self._sig
-            except Exception:
-                same = False
-            if not same:
-                with suppress(Exception):
-                    reader.close()
+            if core_signature(reader) != self._sig:
                 raise RuntimeError("its core metadata differs from the main reader")
         except Exception as e:
+            if reader is not None:
+                with suppress(Exception):
+                    reader.close()
             with self._cond:
                 self._creating -= 1
-                self._grow = False
-                warn = not self._warned
-                self._warned = True
+                warn, self._grow = self._grow, False  # warn only on the first failure
                 self._cond.notify_all()
             if warn:
                 warnings.warn(

@@ -645,7 +645,6 @@ class LazyBioArray:
         s_index: int | slice | None = None
         if meta.shape.rgb > 1:
             s_index = s_slice.indices(meta.shape.rgb)[0] if s_squee else s_slice
-        post = _make_plane_post(s_index, y_squee, x_squee)
 
         planes = list(
             product(enumerate(t_range), enumerate(c_range), enumerate(z_range))
@@ -670,7 +669,15 @@ class LazyBioArray:
                 reader.setResolution(resolution)
                 for (ti, t), (ci, c), (zi, z) in planes:
                     plane = read_plane(reader, meta, t, c, z, y_slice, x_slice)
-                    write_plane(ti, ci, zi, post(plane))
+                    if s_index is not None:
+                        plane = plane[..., s_index]
+                    if y_squee:  # y squeezed: drop axis 0
+                        plane = plane[0]
+                        if x_squee:  # x now at axis 0 after y dropped
+                            plane = plane[0]
+                    elif x_squee:  # only x squeezed: drop axis 1
+                        plane = plane[:, 0]
+                    write_plane(ti, ci, zi, plane)
 
     def _parallel_jobs(
         self,
@@ -716,7 +723,7 @@ class LazyBioArray:
         out = output[tuple(np.newaxis if sq else slice(None) for sq in squeezed[:5])]
 
         def job(
-            p: tuple[tuple[int, int], ...], a: int, b: int, c0: int, d: int
+            p: tuple[tuple[int, int], ...], ya: int, yb: int, xa: int, xb: int
         ) -> Callable[[], None]:
             (ti, t), (ci, c), (zi, z) = p
 
@@ -725,11 +732,11 @@ class LazyBioArray:
                     reader.setSeries(series)
                     reader.setResolution(resolution)
                     plane = bf._read_plane(
-                        reader, meta, t, c, z, slice(a, b), slice(c0, d)
+                        reader, meta, t, c, z, slice(ya, yb), slice(xa, xb)
                     )
                 if s_index is not None:
                     plane = plane[..., s_index]
-                out[ti, ci, zi, a - y0 : b - y0, c0 - x0 : d - x0] = plane
+                out[ti, ci, zi, ya - y0 : yb - y0, xa - x0 : xb - x0] = plane
 
             return read
 
@@ -754,25 +761,6 @@ class _DaskSource:
 
     def __getitem__(self, key: Any) -> np.ndarray:
         return np.asarray(self._arr[key])
-
-
-def _make_plane_post(
-    s_index: int | slice | None, drop_y: bool, drop_x: bool
-) -> Callable[[np.ndarray], np.ndarray]:
-    """Return a function selecting RGB samples and dropping squeezed Y/X axes."""
-
-    def post(plane: np.ndarray) -> np.ndarray:
-        if s_index is not None:
-            plane = plane[..., s_index]
-        if drop_y:  # y squeezed: drop axis 0
-            plane = plane[0]
-            if drop_x:  # x now at axis 0 after y dropped
-                plane = plane[0]
-        elif drop_x:  # only x squeezed: drop axis 1
-            plane = plane[:, 0]
-        return plane
-
-    return post
 
 
 def _make_plane_writer(

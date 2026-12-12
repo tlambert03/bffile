@@ -353,7 +353,7 @@ class BioFile(Sequence[Series]):
             sync_java_log_level()  # pick up changes to the Python log level
 
             if self._suspended:
-                if self._java_reader is not None and self._pool is not None:
+                if self._pool is not None:
                     # Fast path: reacquire file handle only
                     try:
                         self._pool.reopen()
@@ -773,7 +773,7 @@ class BioFile(Sequence[Series]):
                         warnings.warn(
                             f"Failed to retrieve OME XML: {e}",
                             RuntimeWarning,
-                            stacklevel=4,
+                            stacklevel=2,
                         )
             if self._cached_ome_xml is None:
                 self._cached_ome_xml = ""
@@ -954,8 +954,6 @@ class BioFile(Sequence[Series]):
         as_array : Create a numpy-compatible lazy array
         to_dask : Create a dask array for lazy loading
         """
-        if self._pool is None:
-            raise RuntimeError("File not open - call open() first")
         n_res = self.core_metadata(series).resolution_count  # validates series
         resolution = _normalize_resolution(resolution, n_res)
         meta = self.core_metadata(series, resolution)
@@ -1171,9 +1169,6 @@ class BioFile(Sequence[Series]):
             Thumbnail image as numpy array with shape (H, W) for grayscale or
             (H, W, RGB) for RGB images.
         """
-        if self._pool is None:
-            raise RuntimeError("File not open - call open() first")
-
         # Get lowest resolution of requested series + downscale
         low_res = self.core_metadata(series=series).resolution_count - 1
         low_meta = self.core_metadata(series=series, resolution=low_res)
@@ -1525,8 +1520,6 @@ class _EnsureOpenContext(AbstractContextManager[BioFile]):
     def __enter__(self) -> BioFile:
         bf = self.biofile
         with bf._lock:
-            if bf._ensure_open_count == 0:
-                bf._ensure_open_close = False
             if bf.closed:
                 bf.open()
                 bf._ensure_open_close = True
