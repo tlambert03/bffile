@@ -454,8 +454,9 @@ with BioFile("image.nd2", max_readers=4) as bf:
     data = np.asarray(bf.as_array())  # planes are read in parallel
 ```
 
-Extra readers are created only when reads overlap, and they are shared by
-everything that reads from the `BioFile`:
+Extra readers are created only when a read finds every existing reader busy
+(several threads reading at once, or one large read split across readers), up
+to `max_readers`.  They are shared by everything that reads from the `BioFile`:
 
 - **`LazyBioArray`**: a read of several planes is split by plane.  When there
   are fewer planes than readers, planes are also split into tile-aligned
